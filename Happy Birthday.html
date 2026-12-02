@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Happy Birthday To You</title>
+  <style>
+    /* Full-screen dark #07020a background with zero scrollbars, UI overlays, or text selection */
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #07020a;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", sans-serif;
+    }
+
+    /* Full-viewport stacked canvases */
+    canvas {
+      display: block;
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    #matrix-canvas {
+      z-index: 1;
+    }
+
+    #particle-canvas {
+      z-index: 2;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <!-- Background canvas for falling vertical English HAPPY BIRTHDAY & Japanese matrix columns -->
+  <canvas id="matrix-canvas"></canvas>
+
+  <!-- Foreground canvas for 950 glowing neon pink/magenta morphing particles -->
+  <canvas id="particle-canvas"></canvas>
+
+  <script>
+    (() => {
+      // ==========================================
+      // 1. CANVASES & SHARED ANIMATION STATE
+      // ==========================================
+      const matrixCanvas = document.getElementById('matrix-canvas');
+      const mCtx = matrixCanvas ? matrixCanvas.getContext('2d') : null;
+
+      const particleCanvas = document.getElementById('particle-canvas');
+      const pCtx = particleCanvas ? particleCanvas.getContext('2d') : null;
+
+      // Offscreen canvas used to sample target points for words and the classic heart
+      const samplerCanvas = document.createElement('canvas');
+      const sCtx = samplerCanvas.getContext('2d', { willReadFrequently: true });
+
+      let width = Math.max(320, window.innerWidth || 390);
+      let height = Math.max(480, window.innerHeight || 844);
+      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      let stepIndex = 0;
+      let stepTimer = null;
+      let animFrameId = null;
+      let lastTime = performance.now();
+      let started = false;
+
+      // Exact sequence ending strictly on the classic heart and looping back to 3 (NASTYA removed)
+      const SEQUENCE = [
+        { type: 'text', value: '3', duration: 900 },
+        { type: 'text', value: '2', duration: 900 },
+        { type: 'text', value: '1', duration: 900 },
+        { type: 'text', value: 'HAPPY', duration: 1150 },
+        { type: 'text', value: 'BIRTHDAY', duration: 1250 },
+        { type: 'text', value: 'TO', duration: 850 },
+        { type: 'text', value: 'YOU', duration: 850 },
+        { type: 'heart', value: 'HEART', duration: 1850 }
+      ];
+
+      // ==========================================
+      // 2. FALLING VERTICAL MATRIX COLUMNS (#matrix-canvas)
+      // English HAPPY BIRTHDAY words/letters & Japanese words/characters only
+      // ==========================================
+      const MATRIX_SOURCE_WORDS = [
+        'HAPPY',
+        'BIRTHDAY',
+        'HAPPY BIRTHDAY',
+        '誕生日おめでとう',
+        'ハッピーバースデー',
+        'お誕生日おめでとう',
+        '愛',
+        '夢',
+        '祝',
+        '光',
+        'アイウエオ'
+      ];
+
+      const MATRIX_GLYPHS = Array.from(
+        new Set(
+          MATRIX_SOURCE_WORDS.flatMap((entry) => Array.from(entry.replace(/\s+/g, '')))
+        )
+      );
+
+      const MATRIX_FONT_SIZE = 16;
+      let matrixColumns = 0;
+      let matrixDrops = [];
+      let matrixSubSteps = [];
+      let matrixSpeeds = [];
+      let matrixTrailLengths = [];
+      let matrixColumnGlyphs = [];
+
+      function pickMatrixGlyph() {
+        if (!MATRIX_GLYPHS.length) return '愛';
+        return MATRIX_GLYPHS[Math.floor(Math.random() * MATRIX_GLYPHS.length)];
+      }
+
+      // Initializes vertical falling matrix columns across the viewport
+      function initMatrix() {
+        matrixColumns = Math.max(1, Math.floor(width / MATRIX_FONT_SIZE));
+        const maxRows = Math.max(1, Math.floor(height / MATRIX_FONT_SIZE));
+
+        matrixDrops = new Array(matrixColumns);
+        matrixSubSteps = new Array(matrixColumns);
+        matrixSpeeds = new Array(matrixColumns);
+        matrixTrailLengths = new Array(matrixColumns);
+        matrixColumnGlyphs = new Array(matrixColumns);
+
+        for (let c = 0; c < matrixColumns; c++) {
+          matrixDrops[c] = Math.floor(Math.random() * (maxRows + 12)) - 6;
+          matrixSubSteps[c] = Math.random();
+          matrixSpeeds[c] = 8.5 + Math.random() * 11; // cells per second
+          matrixTrailLengths[c] = 7 + Math.floor(Math.random() * 11);
+
+          const colLen = maxRows + 24;
+          const glyphs = new Array(colLen);
+          for (let r = 0; r < colLen; r++) {
+            glyphs[r] = pickMatrixGlyph();
+          }
+          matrixColumnGlyphs[c] = glyphs;
+        }
+      }
+
+      // Renders vertical falling matrix columns with bright highlight head and neon pink/magenta trail
+      function drawMatrix(dt, clearImmediately = false) {
+        if (!mCtx || matrixColumns === 0) return;
+
+        try {
+          mCtx.save();
+
+          if (clearImmediately) {
+            mCtx.fillStyle = '#07020a';
+          } else {
+            mCtx.fillStyle = 'rgba(7, 2, 10, 0.18)';
+          }
+          mCtx.fillRect(0, 0, width, height);
+
+          mCtx.font = `700 ${MATRIX_FONT_SIZE}px "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", monospace`;
+          mCtx.textAlign = 'center';
+          mCtx.textBaseline = 'top';
+
+          const maxRows = Math.max(1, Math.ceil(height / MATRIX_FONT_SIZE));
+
+          for (let c = 0; c < matrixColumns; c++) {
+            matrixSubSteps[c] += matrixSpeeds[c] * dt;
+
+            if (matrixSubSteps[c] >= 1) {
+              const steps = Math.floor(matrixSubSteps[c]);
+              matrixSubSteps[c] -= steps;
+              matrixDrops[c] += steps;
+
+              const colGlyphs = matrixColumnGlyphs[c];
+              if (colGlyphs && colGlyphs.length > 0 && Math.random() > 0.35) {
+                const randIdx = Math.floor(Math.random() * colGlyphs.length);
+                colGlyphs[randIdx] = pickMatrixGlyph();
+              }
+            }
+
+            const headRow = matrixDrops[c];
+            const trailLen = matrixTrailLengths[c] || 10;
+            const x = c * MATRIX_FONT_SIZE + MATRIX_FONT_SIZE / 2;
+            const colGlyphs = matrixColumnGlyphs[c] || [];
+
+            for (let t = 0; t <= trailLen; t++) {
+              const row = headRow - t;
+              if (row < 0 || row > maxRows + 1) continue;
+
+              const y = row * MATRIX_FONT_SIZE;
+              const glyph = colGlyphs[row % Math.max(1, colGlyphs.length)] || pickMatrixGlyph();
+
+              if (t === 0) {
+                // Bright highlight head
+                mCtx.fillStyle = 'rgba(255, 224, 244, 0.98)';
+                mCtx.shadowColor = '#ff5eb8';
+                mCtx.shadowBlur = 9;
+              } else {
+                // Fading neon pink/magenta trail
+                const ratio = 1 - t / (trailLen + 1);
+                const alpha = Math.max(0.08, ratio * 0.78);
+                mCtx.shadowBlur = 0;
+                mCtx.fillStyle = c % 2 === 0
+                  ? `rgba(255, 58, 152, ${alpha.toFixed(3)})`
+                  : `rgba(217, 70, 239, ${(alpha * 0.92).toFixed(3)})`;
+              }
+
+              mCtx.fillText(glyph, x, y);
+            }
+
+            mCtx.shadowBlur = 0;
+
+            if (headRow - trailLen > maxRows + Math.floor(Math.random() * 10)) {
+              matrixDrops[c] = -Math.floor(Math.random() * 10) - 1;
+              matrixSpeeds[c] = 8.5 + Math.random() * 11;
+              matrixTrailLengths[c] = 7 + Math.floor(Math.random() * 11);
+            }
+          }
+
+          mCtx.restore();
+        } catch (err) {
+          // Safe fallback if rendering fails
+        }
+      }
+
+      // ==========================================
+      // 3. 950 MORPHING PARTICLES & CLASSIC HEART (#particle-canvas)
+      // Every particle belongs to the active target shape and morphs directly to the next
+      // ==========================================
+      const MAX_PARTICLES = 950;
+
+      class MorphParticle {
+        constructor(index) {
+          const angle = (index / MAX_PARTICLES) * Math.PI * 2;
+          const radius = Math.min(width, height) * 0.14;
+          this.x = width / 2 + Math.cos(angle) * radius;
+          this.y = height / 2 + Math.sin(angle) * radius;
+          this.vx = 0;
+          this.vy = 0;
+          this.tx = this.x;
+          this.ty = this.y;
+          this.size = 2.15;
+          this.color = '#ff5eb8';
+        }
+
+        setTarget(nx, ny, color) {
+          this.tx = nx;
+          this.ty = ny;
+          if (color) this.color = color;
+        }
+
+        update() {
+          const dx = this.tx - this.x;
+          const dy = this.ty - this.y;
+          this.vx = this.vx * 0.78 + dx * 0.085;
+          this.vy = this.vy * 0.78 + dy * 0.085;
+          this.x += this.vx;
+          this.y += this.vy;
+        }
+
+        draw(ctx) {
+          ctx.fillStyle = this.color;
+          ctx.beginPath();
+          ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      const particles = Array.from({ length: MAX_PARTICLES }, (_, idx) => new MorphParticle(idx));
+
+      // Draws a classic heart with a deep top cleft, rounded upper lobes, and sharp bottom tip
+      function traceClassicHeartPath(ctx, cx, cy, size) {
+        const halfW = size * 0.56;
+        const topY = cy - size * 0.44;
+        const cleftY = cy - size * 0.16;
+        const bottomY = cy + size * 0.54;
+
+        ctx.beginPath();
+        // Sharp bottom point
+        ctx.moveTo(cx, bottomY);
+
+        // Left side from sharp bottom point through rounded upper left lobe
+        ctx.bezierCurveTo(
+          cx - halfW * 1.15,
+          cy + size * 0.14,
+          cx - halfW * 1.18,
+          topY,
+          cx - halfW * 0.52,
+          topY
+        );
+
+        // Upper left lobe down into deep top cleft
+        ctx.bezierCurveTo(
+          cx - halfW * 0.16,
+          topY,
+          cx,
+          topY + size * 0.12,
+          cx,
+          cleftY
+        );
+
+        // Upper right lobe up from deep top cleft to upper right lobe peak
+        ctx.bezierCurveTo(
+          cx,
+          topY + size * 0.12,
+          cx + halfW * 0.16,
+          topY,
+          cx + halfW * 0.52,
+          topY
+        );
+
+        // Right side from upper right lobe peak back to sharp bottom point
+        ctx.bezierCurveTo(
+          cx + halfW * 1.18,
+          topY,
+          cx + halfW * 1.15,
+          cy + size * 0.14,
+          cx,
+          bottomY
+        );
+
+        ctx.closePath();
+      }
+
+      // Deterministic analytical heart fallback points if pixel sampling is unavailable
+      function fallbackHeartPoints(count) {
+        const pts = [];
+        const cx = width / 2;
+        const cy = height / 2;
+        const scale = Math.min(width, height) * 0.0165;
+
+        for (let i = 0; i < count; i++) {
+          const t = (i / count) * Math.PI * 2;
+          const hx = 16 * Math.pow(Math.sin(t), 3);
+          const hy = -(
+            13 * Math.cos(t) -
+            5 * Math.cos(2 * t) -
+            2 * Math.cos(3 * t) -
+            Math.cos(4 * t)
+          );
+          const fillRatio = i < count * 0.45 ? 1 : Math.sqrt(Math.random());
+          pts.push({
+            x: cx + hx * scale * fillRatio,
+            y: cy + hy * scale * fillRatio
+          });
+        }
+        return pts;
+      }
+
+      // Samples target pixel coordinates for either a sequence word or the classic heart
+      function sampleShapePoints(item) {
+        try {
+          samplerCanvas.width = Math.max(1, Math.floor(width));
+          samplerCanvas.height = Math.max(1, Math.floor(height));
+          sCtx.clearRect(0, 0, samplerCanvas.width, samplerCanvas.height);
+
+          const cx = width / 2;
+          const cy = height / 2;
+
+          if (item.type === 'heart') {
+            const heartSize = Math.min(width, height) * 0.54;
+            sCtx.save();
+            sCtx.fillStyle = '#ffffff';
+            traceClassicHeartPath(sCtx, cx, cy, heartSize);
+            sCtx.fill();
+            sCtx.restore();
+          } else {
+            const text = String(item.value);
+            const lenFactor = Math.max(text.length, 2);
+            const fontSize = Math.min(
+              width / (lenFactor * 0.68),
+              height * 0.22,
+              156
+            );
+            sCtx.save();
+            sCtx.fillStyle = '#ffffff';
+            sCtx.font = `900 ${Math.max(28, Math.round(fontSize))}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+            sCtx.textAlign = 'center';
+            sCtx.textBaseline = 'middle';
+            sCtx.fillText(text, cx, cy);
+            sCtx.restore();
+          }
+
+          const imgData = sCtx.getImageData(0, 0, samplerCanvas.width, samplerCanvas.height).data;
+          const candidates = [];
+          const step = Math.max(4, Math.round(Math.min(width, height) / 150));
+
+          for (let y = 0; y < samplerCanvas.height; y += step) {
+            for (let x = 0; x < samplerCanvas.width; x += step) {
+              const alpha = imgData[(y * samplerCanvas.width + x) * 4 + 3];
+              if (alpha > 128) {
+                candidates.push({ x, y });
+              }
+            }
+          }
+
+          if (!candidates.length) {
+            return fallbackHeartPoints(MAX_PARTICLES);
+          }
+
+          for (let i = candidates.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const tmp = candidates[i];
+            candidates[i] = candidates[j];
+            candidates[j] = tmp;
+          }
+
+          return candidates.slice(0, MAX_PARTICLES);
+        } catch (err) {
+          return fallbackHeartPoints(MAX_PARTICLES);
+        }
+      }
+
+      // Ensures all 950 particles map directly onto the target shape without any stray background dots
+      function expandPointsToCount(basePoints, count) {
+        if (!basePoints || !basePoints.length) {
+          return fallbackHeartPoints(count);
+        }
+        const expanded = new Array(count);
+        for (let i = 0; i < count; i++) {
+          const src = basePoints[i % basePoints.length];
+          const jitter = i < basePoints.length ? 0 : 1.6;
+          expanded[i] = {
+            x: src.x + (jitter ? (Math.random() - 0.5) * jitter : 0),
+            y: src.y + (jitter ? (Math.random() - 0.5) * jitter : 0)
+          };
+        }
+        return expanded;
+      }
+
+      // Updates all 950 particles so each transitions straight from its prior shape point to the next
+      function applyMorphTarget(item) {
+        const rawPoints = sampleShapePoints(item);
+        const points = expandPointsToCount(rawPoints, MAX_PARTICLES);
+        const palette = item.type === 'heart'
+          ? ['#ff3b9a', '#ff5eb8', '#ff85c8', '#e040fb']
+          : ['#ff6ec7', '#ff85d0', '#ffa6de', '#d946ef'];
+
+        for (let i = 0; i < MAX_PARTICLES; i++) {
+          const pt = points[i];
+          particles[i].setTarget(pt.x, pt.y, palette[i % palette.length]);
+        }
+      }
+
+      function renderParticlesFrame() {
+        if (!pCtx) return;
+        pCtx.clearRect(0, 0, width, height);
+        pCtx.save();
+        pCtx.shadowColor = '#ff4da6';
+        pCtx.shadowBlur = width < 600 ? 7 : 11;
+        for (let i = 0; i < MAX_PARTICLES; i++) {
+          particles[i].update();
+          particles[i].draw(pCtx);
+        }
+        pCtx.restore();
+      }
+
+      // ==========================================
+      // 4. CONTINUOUS LOOP & IMMEDIATE STARTUP
+      // ==========================================
+      function clearStepTimer() {
+        if (stepTimer !== null) {
+          clearTimeout(stepTimer);
+          stepTimer = null;
+        }
+      }
+
+      function runSequenceStep() {
+        clearStepTimer();
+
+        if (stepIndex >= SEQUENCE.length) {
+          stepIndex = 0;
+        }
+
+        const item = SEQUENCE[stepIndex];
+        applyMorphTarget(item);
+        stepIndex++;
+
+        stepTimer = setTimeout(runSequenceStep, item.duration);
+      }
+
+      function restartLoop() {
+        stepIndex = 0;
+        if (mCtx) {
+          mCtx.fillStyle = '#07020a';
+          mCtx.fillRect(0, 0, width, height);
+        }
+        runSequenceStep();
+      }
+
+      function animate(now) {
+        try {
+          const currentNow = typeof now === 'number' ? now : performance.now();
+          const dt = Math.min(0.05, Math.max(0.001, (currentNow - lastTime) / 1000));
+          lastTime = currentNow;
+
+          drawMatrix(dt, false);
+          renderParticlesFrame();
+        } catch (err) {
+          // Keep animation loop active
+        }
+
+        animFrameId = requestAnimationFrame(animate);
+      }
+
+      function handleResize() {
+        width = Math.max(320, window.innerWidth || 390);
+        height = Math.max(480, window.innerHeight || 844);
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        [matrixCanvas, particleCanvas].forEach((canvasEl) => {
+          if (!canvasEl) return;
+          canvasEl.width = Math.max(1, Math.floor(width * dpr));
+          canvasEl.height = Math.max(1, Math.floor(height * dpr));
+          const ctx = canvasEl.getContext('2d');
+          if (ctx) {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          }
+        });
+
+        initMatrix();
+
+        if (stepIndex > 0) {
+          const activeItem = SEQUENCE[(stepIndex - 1) % SEQUENCE.length];
+          if (activeItem) applyMorphTarget(activeItem);
+        }
+      }
+
+      function startAppOnce() {
+        if (started) return;
+        started = true;
+        handleResize();
+        restartLoop();
+        drawMatrix(0.016, true);
+        renderParticlesFrame();
+        animFrameId = requestAnimationFrame(animate);
+      }
+
+      window.addEventListener('resize', handleResize);
+      window.addEventListener('DOMContentLoaded', startAppOnce);
+      window.addEventListener('load', startAppOnce);
+      window.addEventListener('beforeunload', () => {
+        clearStepTimer();
+        if (animFrameId !== null) cancelAnimationFrame(animFrameId);
+      });
+
+      // Render immediately on load without waiting for external scripts
+      startAppOnce();
+    })();
+  </script>
+</body>
+</html>
